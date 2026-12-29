@@ -2,7 +2,7 @@ import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import { format, addDays, startOfMonth, endOfMonth, eachDayOfInterval } from 'date-fns';
 import { es } from 'date-fns/locale/es';
-import { parseAsignacionDate } from './asignacionUtils';
+import { esExtraordinario, parseAsignacionDate, parseHorarioExtraordinario } from './asignacionUtils';
 import type { SalaRecord, AsignacionRecord } from './types';
 
 // Constants for colors
@@ -20,6 +20,8 @@ const COLORS = {
   timelineDayText: 'FFFFFF',
   assignmentOrange: 'F37021', // Orange
   assignmentBlue: '005082',   // Blue
+  assignmentExtra: 'FFA21CAF', // Fucsia
+  extraRowBg: 'FFFAE8FF',
   border: 'A6A6A6',
 };
 
@@ -32,7 +34,50 @@ function getBorder() {
   };
 }
 
-export async function exportToExcel(salas: SalaRecord[], asignaciones: AsignacionRecord[]) {
+type ExtraBlock = { asignacion: AsignacionRecord; start: number; end: number };
+type ExtraLane = { horario: string; blocks: ExtraBlock[] };
+
+/** Agrupa por horario y reutiliza cada fila cuando los días no se superponen. */
+export function agruparExtraordinarios(asignaciones: AsignacionRecord[], days: Date[]): ExtraLane[] {
+  const dayKeys = days.map(day => format(day, 'yyyy-MM-dd'));
+  const groups = new Map<string, ExtraBlock[]>();
+  for (const asignacion of asignaciones) {
+    if (!esExtraordinario(asignacion.horario) ||
+        !['APROBADA', 'APROBADO', 'CONFIRMADO'].includes(asignacion.estadoAsignacion)) continue;
+    const horario = parseHorarioExtraordinario(asignacion.horario);
+    const inicio = parseAsignacionDate(asignacion.fechaInicial);
+    const fin = parseAsignacionDate(asignacion.fechaFin);
+    if (!horario || !inicio || !fin || inicio > fin || dayKeys.length === 0) continue;
+    const from = format(inicio, 'yyyy-MM-dd');
+    const to = format(fin, 'yyyy-MM-dd');
+    const start = dayKeys.findIndex(day => day >= from && day <= to);
+    if (start < 0) continue;
+    let end = start;
+    while (end + 1 < dayKeys.length && dayKeys[end + 1] <= to) end++;
+    const key = `${horario.inicio} A ${horario.fin}`;
+    const blocks = groups.get(key) ?? [];
+    blocks.push({ asignacion, start, end });
+    groups.set(key, blocks);
+  }
+
+  const lanes: ExtraLane[] = [];
+  for (const [horario, blocks] of groups) {
+    const groupLanes: ExtraLane[] = [];
+    blocks.sort((a, b) => a.start - b.start || a.end - b.end);
+    for (const block of blocks) {
+      let lane = groupLanes.find(item => item.blocks[item.blocks.length - 1].end < block.start);
+      if (!lane) {
+        lane = { horario, blocks: [] };
+        groupLanes.push(lane);
+      }
+      lane.blocks.push(block);
+    }
+    lanes.push(...groupLanes);
+  }
+  return lanes;
+}
+
+export function crearLibroSalas(salas: SalaRecord[], asignaciones: AsignacionRecord[], today = new Date()) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Admin Training';
   workbook.created = new Date();
@@ -43,7 +88,6 @@ export async function exportToExcel(salas: SalaRecord[], asignaciones: Asignacio
 
   // Calculate timeline date range
   // We'll show from the 1st of current month to end of next month
-  const today = new Date();
   const startDate = startOfMonth(today);
   const endDate = endOfMonth(addDays(today, 60)); // ~2 months
   const days = eachDayOfInterval({ start: startDate, end: endDate });
@@ -56,7 +100,7 @@ export async function exportToExcel(salas: SalaRecord[], asignaciones: Asignacio
     { header: 'TIPO', key: 'tipo', width: 15 },
     { header: 'CAPACIDAD', key: 'cap', width: 12 },
     { header: 'EQUIPOS', key: 'eq', width: 10 },
-    { header: 'HORARIO', key: 'horario', width: 15 },
+    { header: 'HORARIO', key: 'horario', width: 20 },
     // Then all days
     ...days.map(d => ({ header: format(d, 'd'), key: `d_${format(d, 'yyyy-MM-dd')}`, width: 4 }))
   ];
@@ -154,12 +198,15 @@ export async function exportToExcel(salas: SalaRecord[], asignaciones: Asignacio
     });
 
     salasSede.forEach(sala => {
+      const extras = agruparExtraordinarios(asignaciones.filter(a => a.sala.trim().toUpperCase() === sala.sala.trim().toUpperCase() &&
+        a.sede.trim().toUpperCase() === sede.trim().toUpperCase()), days);
+      const lastRoomRow = currentRow + 1 + extras.length;
       // ── Altura fija para ambas filas (AM y PM) ──────────────────────────────
       sheet.getRow(currentRow).height = 18;
       sheet.getRow(currentRow + 1).height = 18;
 
       // SALA
-      sheet.mergeCells(currentRow, 3, currentRow + 1, 3);
+      sheet.mergeCells(currentRow, 3, lastRoomRow, 3);
       const cSala = sheet.getCell(currentRow, 3);
       cSala.value = sala.sala.toUpperCase();
       cSala.font = { name: 'Arial', size: 8, bold: true };
@@ -167,7 +214,7 @@ export async function exportToExcel(salas: SalaRecord[], asignaciones: Asignacio
       cSala.border = getBorder();
 
       // TIPO
-      sheet.mergeCells(currentRow, 4, currentRow + 1, 4);
+      sheet.mergeCells(currentRow, 4, lastRoomRow, 4);
       const cTipo = sheet.getCell(currentRow, 4);
       cTipo.value = sala.tipo.toUpperCase();
       cTipo.font = { name: 'Arial', size: 8 };
@@ -232,6 +279,8 @@ export async function exportToExcel(salas: SalaRecord[], asignaciones: Asignacio
       // ─── Asignaciones Mapping ──────────────────────────────────────────────
       const asigsSala = asignaciones.filter(a =>
         a.sala === sala.sala &&
+        a.sede === sede &&
+        !esExtraordinario(a.horario) &&
         (a.estadoAsignacion === 'APROBADA' || a.estadoAsignacion === 'APROBADO' || a.estadoAsignacion === 'CONFIRMADO')
       );
 
@@ -299,7 +348,7 @@ export async function exportToExcel(salas: SalaRecord[], asignaciones: Asignacio
                 }
               }
             }
-          } catch (e) {
+          } catch {
             // fallback: pintar celda a celda sin merge
             for (let col = colStart; col <= colEnd; col++) {
               try {
@@ -320,7 +369,36 @@ export async function exportToExcel(salas: SalaRecord[], asignaciones: Asignacio
         }
       });
 
-      currentRow += 2;
+      extras.forEach((lane, index) => {
+        const row = currentRow + 2 + index;
+        sheet.getRow(row).height = 18;
+        [sala.capacidad, sala.equipos, lane.horario].forEach((value, column) => {
+          const cell = sheet.getCell(row, column + 5);
+          cell.value = value;
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.extraRowBg } };
+          cell.border = getBorder();
+          cell.font = { size: 8, bold: true, color: { argb: 'FF701A75' } };
+          cell.alignment = { horizontal: 'center', vertical: 'middle', shrinkToFit: true };
+        });
+        days.forEach((_, i) => {
+          const cell = sheet.getCell(row, i + 8);
+          cell.border = getBorder();
+          cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: false };
+        });
+        for (const { asignacion, start, end } of lane.blocks) {
+          const colStart = start + 8;
+          const colEnd = end + 8;
+          if (colStart < colEnd) sheet.mergeCells(row, colStart, row, colEnd);
+          const cell = sheet.getCell(row, colStart);
+          const label = `${asignacion.campana || ''} | ${asignacion.formador || ''} | ${lane.horario}`;
+          cell.value = label;
+          cell.note = label;
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.assignmentExtra } };
+          cell.font = { name: 'Arial', size: 7, bold: true, color: { argb: 'FFFFFFFF' } };
+          cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: false, shrinkToFit: true };
+        }
+      });
+      currentRow = lastRoomRow + 1;
     });
 
     // Merge SEDE
@@ -335,7 +413,33 @@ export async function exportToExcel(salas: SalaRecord[], asignaciones: Asignacio
     }
   });
 
-  // Export
+  // Una fila por asignación evita perder extraordinarios que comparten un día.
+  const extraSheet = workbook.addWorksheet('Extraordinarios');
+  extraSheet.columns = [
+    { header: 'SEDE', key: 'sede', width: 20 },
+    { header: 'SALA', key: 'sala', width: 30 },
+    { header: 'FECHA INICIO', key: 'inicio', width: 16 },
+    { header: 'FECHA FIN', key: 'fin', width: 16 },
+    { header: 'HORARIO', key: 'horario', width: 32 },
+    { header: 'CAMPAÑA', key: 'campana', width: 30 },
+    { header: 'FORMADOR', key: 'formador', width: 30 },
+    { header: 'COORDINADOR', key: 'coordinador', width: 30 },
+  ];
+  extraSheet.getRow(1).eachCell(cell => {
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFA21CAF' } };
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  });
+  asignaciones.filter(a => esExtraordinario(a.horario) && ['APROBADA', 'APROBADO', 'CONFIRMADO'].includes(a.estadoAsignacion)).forEach(a => {
+    extraSheet.addRow({ sede: a.sede, sala: a.sala, inicio: a.fechaInicial, fin: a.fechaFin, horario: a.horario,
+      campana: a.campana, formador: a.formador, coordinador: a.coordinador });
+  });
+  extraSheet.views = [{ state: 'frozen', ySplit: 1 }];
+
+  return workbook;
+}
+
+export async function exportToExcel(salas: SalaRecord[], asignaciones: AsignacionRecord[]) {
+  const workbook = crearLibroSalas(salas, asignaciones);
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   saveAs(blob, `Formato_Seguridad_Salas_${format(new Date(), 'yyyy-MM-dd')}.xlsx`);

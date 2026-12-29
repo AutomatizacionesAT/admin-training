@@ -11,6 +11,24 @@ export interface SalaRecord {
   tv: string;           // SI | NO
 }
 
+export interface NovedadRecord {
+  rowIndex: number;
+  sala: string;
+  sede: string;
+  fecha: string;
+  procedimiento: string;
+}
+
+export interface InventarioRecord {
+  rowIndex: number;
+  sala: string;
+  sede: string;
+  equipo: string;
+  cantidad: string;
+  seriales: string;
+  novedad: string;
+}
+
 // ─── Asignación de sala a formación ───────────────────────────────────────────
 export interface AsignacionRecord {
   rowIndex: number;
@@ -55,7 +73,7 @@ export interface SalasAdminRecord {
   rol: SalasRole;
 }
 
-export type SalasRole = 'SUPER_ADMIN' | 'COORDINADOR' | null;
+export type SalasRole = 'SUPER_ADMIN' | 'COORDINADOR' | 'SEGURIDAD' | null;
 
 export interface SalasUser {
   documento: string;

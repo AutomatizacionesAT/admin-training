@@ -24,6 +24,16 @@ export function parseAsignacionDate(raw: string): Date | null {
   return isNaN(fb.getTime()) ? null : fb;
 }
 
+/** Conserva asignaciones que terminan hoy o después, de la fecha más lejana a la más próxima. */
+export function ordenarAsignacionesVigentes<T extends { fechaFin: string }>(asignaciones: T[], hoy = new Date()): T[] {
+  const inicioHoy = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate()).getTime();
+  return asignaciones
+    .map(asignacion => ({ asignacion, fecha: parseAsignacionDate(asignacion.fechaFin) }))
+    .filter((item): item is { asignacion: T; fecha: Date } => item.fecha !== null && item.fecha.getTime() >= inicioHoy)
+    .sort((a, b) => b.fecha.getTime() - a.fecha.getTime())
+    .map(item => item.asignacion);
+}
+
 /** Valor para `<input type="date">` (YYYY-MM-DD) */
 export function toInputDateValue(raw: string): string {
   const d = parseAsignacionDate(raw);
@@ -49,3 +59,25 @@ export function formatAsignacionRango(inicio: string, fin: string): string {
   if (!s && e) return `Hasta ${formatDayMonth(e)}`;
   return `Desde ${formatDayMonth(s!)} - hasta ${formatDayMonth(e!)}`;
 }
+export function parseHorarioExtraordinario(horario: string): { inicio: string; fin: string } | null {
+  const match = horario.trim().match(/^EXTRAORDINARIO\s+([01]\d|2[0-3]):([0-5]\d)\s+A\s+([01]\d|2[0-3]):([0-5]\d)$/i);
+  if (!match) return null;
+  const inicio = `${match[1]}:${match[2]}`;
+  const fin = `${match[3]}:${match[4]}`;
+  return inicio < fin ? { inicio, fin } : null;
+}
+
+export function esExtraordinario(horario: string): boolean {
+  return /^EXTRAORDINARIO\b/i.test(horario.trim());
+}
+
+export function horariosEnConflicto(a: string, b: string): boolean {
+  const extraA = esExtraordinario(a);
+  const extraB = esExtraordinario(b);
+  if (extraA !== extraB) return false;
+  if (!extraA) return a.trim().toUpperCase() === b.trim().toUpperCase();
+  const primero = parseHorarioExtraordinario(a);
+  const segundo = parseHorarioExtraordinario(b);
+  return !!primero && !!segundo && primero.inicio < segundo.fin && segundo.inicio < primero.fin;
+}
+

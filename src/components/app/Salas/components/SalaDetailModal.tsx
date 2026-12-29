@@ -1,17 +1,22 @@
 import { useState } from 'react';
 import {
   Users, Monitor, Tv2, MapPin,
-  Lock, RotateCcw, ClipboardList, ChevronLeft, ChevronRight, ImageIcon, Sun, Moon,
+  Lock, RotateCcw, ChevronLeft, ChevronRight, ImageIcon, Sun, Moon,
 } from 'lucide-react';
-import type { SalaRecord, AsignacionRecord } from '../utils/types';
+import type { SalaRecord, AsignacionRecord, NovedadRecord, InventarioRecord } from '../utils/types';
 import { getSalaPhotos, getSalaDescripcion } from '../utils/salaMedia';
 import { getSalaTurnos } from '../utils/salaUtils';
+import { ordenarAsignacionesVigentes } from '../utils/asignacionUtils';
 
 interface Props {
   sala: SalaRecord;
   sede: string;
   allSalas: SalaRecord[];
   asignaciones: AsignacionRecord[];
+  novedades: NovedadRecord[];
+  inventario: InventarioRecord[];
+  novedadesError: string | null;
+  inventarioError: string | null;
   isNight: boolean;
   onClose: () => void;
 }
@@ -30,16 +35,21 @@ function getSedeHex(sede: string) {
   return '#64748b';
 }
 
-export default function SalaDetailModal({ sala, sede, allSalas, asignaciones, isNight, onClose }: Props) {
+export default function SalaDetailModal({ sala, sede, allSalas, asignaciones, novedades, inventario, novedadesError, inventarioError, isNight, onClose }: Props) {
   const fotos = getSalaPhotos(sala.sala, sede);
   const descripcion = getSalaDescripcion(sala.sala, sede);
   const turnos = getSalaTurnos(sala.sala, allSalas);
   const [fotoIdx, setFotoIdx] = useState(0);
+  const [tab, setTab] = useState<'formaciones' | 'infraestructura' | 'inventario'>('formaciones');
 
   const sedeColor = getSedeHex(sede);
-  const asigsSala = asignaciones.filter(
-    a => a.sala === sala.sala && (a.estadoAsignacion || 'APROBADO') === 'APROBADO',
-  );
+  const normalize = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+  const matchesSala = (item: { sala: string; sede: string }) => normalize(item.sala) === normalize(sala.sala) && normalize(item.sede) === normalize(sede);
+  const asigsSala = ordenarAsignacionesVigentes(asignaciones.filter(
+    a => matchesSala(a) && (a.estadoAsignacion || 'APROBADO') === 'APROBADO',
+  ));
+  const novedadesSala = novedades.filter(matchesSala);
+  const inventarioSala = inventario.filter(matchesSala);
   const capacidadRef = turnos[0]?.capacidad || sala.capacidad;
   const equiposRef = turnos[0]?.equipos || sala.equipos;
 
@@ -154,14 +164,14 @@ export default function SalaDetailModal({ sala, sede, allSalas, asignaciones, is
                 );
               })}
             </div>
+            <p className={`rounded-xl border px-3 py-2 text-xs ${isNight ? 'border-fuchsia-800 text-fuchsia-300' : 'border-fuchsia-200 text-fuchsia-800'}`}><strong>Extraordinario:</strong> horario definido en cada asignación.</p>
 
             <section className={`rounded-2xl border p-4 ${cardInner}`}>
-              <p className={`text-xs font-bold uppercase tracking-wider mb-3 flex items-center gap-1.5 ${muted}`}>
-                <ClipboardList className="w-3.5 h-3.5" />
-                Formaciones en esta sala
-              </p>
-              {asigsSala.length === 0 ? (
-                <p className={`text-sm ${muted}`}>Sin asignaciones activas en este momento.</p>
+              <div className="mb-3 flex flex-wrap gap-1" aria-label="Información de la sala">
+                {(['formaciones', 'infraestructura', 'inventario'] as const).map(value => <button type="button" key={value} onClick={() => setTab(value)} aria-pressed={tab === value} className={`rounded-lg px-2 py-2 text-xs font-bold ${tab === value ? 'bg-orange-600 text-white' : muted}`}>{value === 'formaciones' ? 'Formaciones' : value === 'infraestructura' ? 'Infraestructura' : 'Inventario'}</button>)}
+              </div>
+              {tab === 'formaciones' && (asigsSala.length === 0 ? (
+                <p className={`text-sm ${muted}`}>Sin formaciones vigentes o futuras para esta sala.</p>
               ) : (
                 <div className="space-y-2">
                   {asigsSala.map((a, i) => (
@@ -173,10 +183,13 @@ export default function SalaDetailModal({ sala, sede, allSalas, asignaciones, is
                       <p className={`text-xs mt-0.5 ${muted}`}>
                         {a.formador} · {a.dPersonas} personas · {a.horario}
                       </p>
+                      <p className={`text-xs mt-1 ${muted}`}>Inicio: {a.fechaInicial || '—'} · Fin: {a.fechaFin || '—'}</p>
                     </div>
                   ))}
                 </div>
-              )}
+              ))}
+              {tab === 'infraestructura' && (novedadesError ? <p role="alert" className="text-sm text-red-500">No se pudieron cargar las novedades: {novedadesError}</p> : novedadesSala.length === 0 ? <p className={`text-sm ${muted}`}>No hay novedades registradas para esta sala.</p> : <div className="space-y-2">{novedadesSala.map(n => <div key={n.rowIndex} className={`rounded-xl border px-3 py-2.5 ${isNight ? 'bg-slate-900/50 border-slate-600' : 'bg-white border-slate-200'}`}><p className="text-xs font-bold">{n.fecha || 'Sin fecha'}</p><p className="mt-1 whitespace-pre-wrap text-sm">{n.procedimiento || 'Sin procedimiento'}</p></div>)}</div>)}
+              {tab === 'inventario' && (inventarioError ? <p role="alert" className="text-sm text-red-500">No se pudo cargar el inventario: {inventarioError}</p> : inventarioSala.length === 0 ? <p className={`text-sm ${muted}`}>No hay inventario registrado para esta sala.</p> : <div className="space-y-2">{inventarioSala.map(item => <div key={item.rowIndex} className={`rounded-xl border px-3 py-2.5 ${isNight ? 'bg-slate-900/50 border-slate-600' : 'bg-white border-slate-200'}`}><p className="text-sm font-bold">{item.equipo || 'Sin equipo'} · {item.cantidad || '0'}</p><p className={`mt-1 whitespace-pre-wrap text-xs ${muted}`}>Sala: {item.sala} · Sede: {item.sede}<br />Seriales: {item.seriales || '—'}<br />Novedad: {item.novedad || '—'}</p></div>)}</div>)}
             </section>
           </div>
 

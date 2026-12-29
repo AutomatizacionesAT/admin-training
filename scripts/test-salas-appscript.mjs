@@ -46,6 +46,8 @@ sheet('SALAS_ADMINS', [
   ['1018509964', sebastian, 'Analista'],
 ]);
 sheet('SALAS_CATALOGO', [['Sede', 'Sala'], ['Principal', 'A']]);
+const novedades = sheet('NOVEDADES', [['SALA', 'SEDE', 'FECHA', 'PROCEDIMIENTO'], ['A', 'Principal', '2026-01-01', 'Revisión']]);
+const inventario = sheet('INVENTARIO', [['SALA', 'SEDE', 'EQUIPO', 'CANTIDAD', 'SERIALES', 'NOVEDAD'], ['A', 'Principal', 'PC', 2, '123', '']]);
 const asignaciones = sheet('SALAS_ASIGNACIONES', [
   ['Campaña', 'REQ', 'Sala', 'Sede', 'Formador', 'Fecha inicial', 'Fecha final', 'Horario'],
   ['Campaña A', '', 'A', 'Principal', '', '2026-01-01', '2026-01-03', 'AM', 5, 'APROBADO', '', '', jenny, ''],
@@ -93,13 +95,15 @@ vm.runInContext(readFileSync(new URL('../appscriptSheets.gs', import.meta.url), 
 const managerToken = login.createTrainingToken('52829724');
 const coordinatorToken = login.createTrainingToken('1020808847');
 const otherAdminToken = login.createTrainingToken('1018509964');
+const securityToken = login.createTrainingToken('SALAS');
 const post = payload => context.doPost({ postData: { contents: JSON.stringify(payload) } });
 const manager = payload => post({ ...payload, sessionToken: managerToken });
 const coordinator = payload => post({ ...payload, sessionToken: coordinatorToken });
 assert.equal(context.doGet({ parameter: {} }).version, 'restricted-salas-v1');
 assert.equal(context.doGet({ parameter: { action: 'getSalasAdmins' } }).result, 'error');
 const actions = ['readSheet', 'getSalasAdmins', 'createSala', 'updateSala', 'deleteSala', 'createAsignacion',
-  'updateAsignacion', 'deleteAsignacion', 'updateEstadoAsignacion', 'createTicket', 'updateTicket', 'respondTicket', 'closeTicket'];
+  'updateAsignacion', 'deleteAsignacion', 'updateEstadoAsignacion', 'createTicket', 'updateTicket', 'respondTicket', 'closeTicket',
+  'createNovedad', 'updateNovedad', 'createInventario', 'updateInventario'];
 for (const action of actions) {
   for (const sessionToken of [undefined, 'fake', `${managerToken}tampered`, login.signSessionToken('52829724', 'salas', secret)]) {
     const before = writes;
@@ -108,7 +112,7 @@ for (const action of actions) {
   }
 }
 assert.equal(sheets.has('SystemLogs_Salas'), false); // Las consultas rechazadas no crean logs.
-for (const name of ['SALAS_CATALOGO', 'SALAS_ASIGNACIONES', 'ASIGNACION_TICKET']) {
+for (const name of ['SALAS_CATALOGO', 'SALAS_ASIGNACIONES', 'ASIGNACION_TICKET', 'NOVEDADES', 'INVENTARIO']) {
   assert.equal(coordinator({ action: 'readSheet', sheet: name }).result, 'success');
 }
 for (const name of ['ingresoAdmin', 'SystemLogs_Salas', '__proto__', 'constructor', 'SALAS_ADMINS']) {
@@ -117,11 +121,17 @@ for (const name of ['ingresoAdmin', 'SystemLogs_Salas', '__proto__', 'constructo
 assert.equal(manager({ action: 'readSheet', sheet: 'SALAS_ADMINS' }).result, 'success');
 assert.equal(coordinator({ action: 'getSalasAdmins' }).result, 'error');
 assert.equal(manager({ action: 'getSalasAdmins' }).admins.length, 3);
+assert.equal(post({ action: 'readSheet', sheet: 'SALAS_CATALOGO', sessionToken: securityToken }).result, 'success');
+assert.equal(post({ action: 'readSheet', sheet: 'ASIGNACION_TICKET', sessionToken: securityToken }).result, 'error');
+for (const action of ['createAsignacion', 'createTicket', 'closeTicket', 'createNovedad', 'updateInventario']) {
+  assert.equal(post({ action, sessionToken: securityToken, rowIndex: 2, data: {} }).result, 'error');
+}
 const reads = coordinator({ action: 'readSheet', sheet: 'SALAS_ASIGNACIONES' });
 assert.deepEqual(reads.rowIndices, [2, 3]);
 assert.equal(reads.rows[0][5], '2026-01-01');
 const managerActions = ['createSala', 'updateSala', 'deleteSala', 'updateAsignacion',
-  'deleteAsignacion', 'updateEstadoAsignacion', 'updateTicket', 'respondTicket'];
+  'deleteAsignacion', 'updateEstadoAsignacion', 'updateTicket', 'respondTicket',
+  'createNovedad', 'updateNovedad', 'createInventario', 'updateInventario'];
 for (const action of managerActions) {
   const before = writes;
   assert.equal(post({
@@ -129,6 +139,20 @@ for (const action of managerActions) {
   }).result, 'error');
   assert.equal(writes, before);
 }
+const novData = { sala: 'A', sede: 'Principal', fecha: '2026-02-03', procedimiento: 'Reparación' };
+assert.equal(coordinator({ action: 'createNovedad', data: novData }).result, 'error');
+assert.equal(manager({ action: 'createNovedad', data: novData }).result, 'success');
+assert.equal(novedades.values[2][3], 'Reparación');
+assert.equal(manager({ action: 'updateNovedad', rowIndex: 2, data: novData, original: ['A', 'Principal', '2026-01-01', 'Revisión'] }).result, 'success');
+assert.equal(novedades.values[1][3], 'Reparación');
+assert.equal(manager({ action: 'updateNovedad', rowIndex: 2, data: novData, original: ['A', 'Principal', '2026-01-01', 'Revisión'] }).result, 'error');
+assert.equal(manager({ action: 'createNovedad', data: { ...novData, procedimiento: '=1+1' } }).result, 'error');
+const invData = { sala: 'A', sede: 'Principal', equipo: 'PC', cantidad: '3', seriales: '123, 456', novedad: 'Reparado' };
+assert.equal(coordinator({ action: 'createInventario', data: invData }).result, 'error');
+assert.equal(manager({ action: 'createInventario', data: invData }).result, 'success');
+assert.equal(manager({ action: 'updateInventario', rowIndex: 2, data: invData, original: ['A', 'Principal', 'PC', '2', '123', ''] }).result, 'success');
+assert.equal(inventario.values[1][3], '3');
+assert.equal(manager({ action: 'createInventario', data: { ...invData, cantidad: '-1' } }).result, 'error');
 const request = {
   sala: 'A', horario: 'AM', fechaInicial: '2026-01-10', fechaFin: '2026-01-11',
   campana: 'Solicitud', estadoAsignacion: 'PENDIENTE', coordinador: 'Suplantado', ticket: 'FAKE',
@@ -174,6 +198,17 @@ const beforeInvalidLink = writes;
 assert.equal(manager({ action: 'createTicket', data: { rowIndexAsignacion: 1 } }).result, 'error');
 assert.equal(manager({ action: 'closeTicket', rowIndex: 2, rowIndexAsignacion: 999 }).result, 'error');
 assert.equal(writes, beforeInvalidLink);
+const extra = { sala: 'A', sede: 'Principal', campana: 'Extra', horario: 'EXTRAORDINARIO 08:00 A 12:00', fechaInicial: '2026-03-01', fechaFin: '2026-03-02', estadoAsignacion: 'APROBADO' };
+const beforeCoordinatorExtra = writes;
+assert.equal(coordinator({ action: 'createAsignacion', data: { ...extra, estadoAsignacion: 'PENDIENTE' } }).result, 'error');
+assert.equal(writes, beforeCoordinatorExtra);
+assert.equal(manager({ action: 'createAsignacion', data: extra }).result, 'success');
+assert.equal(manager({ action: 'createAsignacion', data: { ...extra, horario: 'EXTRAORDINARIO 11:00 A 13:00' } }).result, 'error');
+assert.equal(manager({ action: 'createAsignacion', data: { ...extra, horario: 'EXTRAORDINARIO 12:00 A 13:00' } }).result, 'success');
+assert.equal(manager({ action: 'createAsignacion', data: { ...extra, horario: 'EXTRAORDINARIO 22:00 A 02:00' } }).result, 'error');
+assert.equal(manager({ action: 'createAsignacion', data: { ...extra, horario: 'EXTRAORDINARIO 11:00 A 13:00', sede: 'Otra' } }).result, 'success');
+assert.equal(manager({ action: 'createAsignacion', data: { ...extra, horario: 'AM' } }).result, 'success');
+assert.equal(manager({ action: 'createAsignacion', data: { ...extra, horario: 'EXTRAORDINARIO 09:00 A 10:00', fechaInicial: '2026-03-03', fechaFin: '2026-03-03' } }).result, 'success');
 assert.equal(post({ action: 'createAsignacion', sessionToken: login.createTrainingToken('unknown'), data: request }).result, 'error');
 assert.equal(post(null).result, 'error');
 assert.equal(post({ action: 'unknown' }).result, 'error');

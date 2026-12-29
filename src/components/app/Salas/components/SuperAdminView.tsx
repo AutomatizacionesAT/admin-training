@@ -426,6 +426,12 @@ function SalasManagerView({ user, salas, asignaciones, onRefresh, onBackToGenera
                             >
                               <XCircle className="w-3 h-3" /> Rechazar
                             </button>
+                            <button type="button"
+                              onClick={() => { setEditingAsig(a); setShowAsigForm(true); setRequestPreset(null); }}
+                              disabled={processingEstado !== null}
+                              className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-violet-100 hover:bg-violet-200 text-violet-700 text-xs font-bold transition-all disabled:opacity-50">
+                              Editar
+                            </button>
                           </div>
                         ) : (
                           estadoBadge(a.estadoAsignacion || 'APROBADO')

@@ -53,6 +53,9 @@ function doPost(e) {
     }
 
     var session = requireTrainingSession(doc, payload.sessionToken);
+    if (session.documento === 'SALAS') {
+      return createErrorResponse('Este usuario solo puede consultar Salas.');
+    }
     if (action === 'readSheet') {
       return handleReadSheet(doc, payload.sheet);
     }

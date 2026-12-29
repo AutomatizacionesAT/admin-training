@@ -45,3 +45,40 @@ horaria. GET sin acción solo muestra el estado del servicio.
 - Sin token, con token alterado, vencido o de otro documento: el servidor debe
   rechazar las operaciones administrativas sin modificar las hojas.
 - Verificar que los roles y permisos de otros módulos no cambiaron.
+# Infraestructura e inventario
+
+El spreadsheet de Salas debe tener las hojas `NOVEDADES` (columnas, en orden:
+`SALA`, `SEDE`, `FECHA`, `PROCEDIMIENTO`) e `INVENTARIO` (`SALA`, `SEDE`,
+`EQUIPO`, `CANTIDAD`, `SERIALES`, `NOVEDAD`), con encabezados en la primera fila.
+La sesión de Salas permite consultar ambas hojas; solo el documento administrador
+configurado en Apps Script puede crear y modificar registros. Las modificaciones
+comprueban la fila original para evitar sobrescribir cambios hechos desde Sheets.
+
+Para activar estas funciones, copiar el `appscriptSalas.gs` actualizado al proyecto
+de Apps Script del spreadsheet y publicar una nueva versión de su implementación
+web. Si la URL de implementación cambia, actualizar `SALAS_API_URL` en
+`src/components/app/Salas/utils/fetchData.ts`. Conservar el secreto de sesión
+existente; no se debe colocar en el frontend.
+
+# Usuario Seguridad y horario extraordinario
+
+El identificador reservado `SALAS` tiene acceso de consulta a Salas y descarga del
+Excel. En `ingresoAdmin` del spreadsheet de inicio de sesión se debe registrar una
+fila con `SALAS` en la columna A y sus credenciales en las columnas D y E. No
+guardar la contraseña en el código ni reutilizar ese documento para otro usuario.
+La lectura de otras hojas de Training y todas las escrituras de Salas se rechazan
+en el servidor para ese identificador.
+
+El horario extraordinario se guarda en la columna HORARIO de `SALAS_ASIGNACIONES`
+como `EXTRAORDINARIO HH:mm A HH:mm`. Las horas deben estar dentro del mismo día.
+Solo colisionan extraordinarios de la misma sala y sede con fechas y horas
+superpuestas; horarios consecutivos son válidos. No se modifica el catálogo.
+El Excel incluye una pestaña separada con una fila por extraordinario aprobado.
+
+Para activar esta versión hay que publicar tanto `appscriptSalas.gs` como
+`appscriptSheets.gs` en sus respectivos proyectos, y actualizar las URL del
+frontend si se crean implementaciones nuevas. El proyecto de login debe mantener
+el mismo secreto de sesión que el de Salas. Verificar otras aplicaciones web
+independientes: algunos servicios antiguos tienen endpoints públicos y no
+restringen datos según la sesión; ocultar sus pantallas no los protege.
+

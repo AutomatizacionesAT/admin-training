@@ -53,8 +53,9 @@ export default function Navbar() {
     { name: "Salas", path: "/salas", icon: DoorOpen },
   ].filter((link) => {
     if (!isAuthenticated) {
-      return link.path === '/' || link.path === '/salas';
+      return link.path === '/';
     }
+    if (salasUser?.rol === 'SEGURIDAD') return link.path === '/salas';
     if (link.path === '/usabilidad-web-training') {
       return canAccessUsabilidad;
     }

@@ -2,7 +2,7 @@ import { createContext, useContext, useState, type ReactNode } from "react";
 import { setSalasSessionToken } from '@/lib/salasPermissions';
 import { setTrainingSessionToken, trainingRequest } from '@/lib/trainingApi';
 
-export type SalasRole = 'SUPER_ADMIN' | 'COORDINADOR';
+export type SalasRole = 'SUPER_ADMIN' | 'COORDINADOR' | 'SEGURIDAD';
 
 export interface SalasUser {
     documento: string;
@@ -13,6 +13,7 @@ export interface SalasUser {
 
 // ── Usuarios con acceso a Salas ─────────────────────────────────────────────
 export const SALAS_USERS: SalasUser[] = [
+    { documento: 'SALAS', nombre: 'Seguridad Salas', cargo: 'Seguridad', rol: 'SEGURIDAD' },
     // ── Super Admins ──────────────────────────────────────────────────────────
     { documento: '1075657236', nombre: 'EDISON CAMILO SUÁREZ RODRIGUEZ', cargo: 'Jefe de Negocios', rol: 'SUPER_ADMIN' },
     { documento: '52829724', nombre: 'DIANA MARITZA PEDREROS CUERVO', cargo: 'Analista de Negocios', rol: 'SUPER_ADMIN' },
@@ -34,6 +35,8 @@ export const SALAS_USERS: SalasUser[] = [
     { documento: '52829724', nombre: 'DIANA MARITZA PEDREROS CUERVO', cargo: 'Analista de Negocios', rol: 'COORDINADOR' },
     { documento: '1018509964', nombre: 'SEBASTIAN SANTOS POLANIA', cargo: 'Analista de Negocios', rol: 'COORDINADOR' },
     { documento: '1030550388', nombre: 'SINDY JULIETH ROJAS OROZCO', cargo: 'Coordinador de Formación', rol: 'COORDINADOR' },
+    { documento: '1121306141', nombre: 'JEFFER JOSHEP CARILLO LÓPEZ', cargo: 'Coordinador de Formación', rol: 'COORDINADOR' },
+    { documento: 'SALAS', nombre: 'SALAS', cargo: 'Coordinador de Formación', rol: 'SEGURIDAD' },
 ];
 
 

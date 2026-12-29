@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Building2, RefreshCw, AlertCircle, Loader2, Download, BarChart3, ShieldCheck, ClipboardList } from 'lucide-react';
-import type { SalaRecord, AsignacionRecord } from './utils/types';
-import { fetchSalasCatalogo, fetchSalasAsignaciones } from './utils/fetchData';
+import type { SalaRecord, AsignacionRecord, NovedadRecord, InventarioRecord } from './utils/types';
+import { fetchSalasCatalogo, fetchSalasAsignaciones, fetchNovedades, fetchInventario } from './utils/fetchData';
 import { exportToExcel } from './utils/exportExcel';
 import { useAuth } from '@/context/AuthContext';
 import { canManageSalas } from '@/lib/salasPermissions';
@@ -9,6 +9,7 @@ import PublicView from './components/PublicView';
 import CoordinadorView from './components/CoordinadorView';
 import SuperAdminView from './components/SuperAdminView';
 import UsabilidadCoordinadoresView from './components/UsabilidadCoordinadoresView';
+import RegistrosSalasView from './components/RegistrosSalasView';
 
 type TimelineRequestPreset = {
   sala: SalaRecord;
@@ -18,7 +19,7 @@ type TimelineRequestPreset = {
   fechaFin: string;
 };
 
-type SalasActiveView = 'general' | 'usabilidad' | 'coordinador' | 'superadmin';
+type SalasActiveView = 'general' | 'usabilidad' | 'coordinador' | 'superadmin' | 'novedades' | 'inventario';
 
 export default function Salas() {
   const { salasUser } = useAuth();
@@ -26,6 +27,10 @@ export default function Salas() {
   // ─── Data ─────────────────────────────────────────────────────────────────
   const [salas, setSalas] = useState<SalaRecord[]>([]);
   const [asignaciones, setAsignaciones] = useState<AsignacionRecord[]>([]);
+  const [novedades, setNovedades] = useState<NovedadRecord[]>([]);
+  const [inventario, setInventario] = useState<InventarioRecord[]>([]);
+  const [novedadesError, setNovedadesError] = useState<string | null>(null);
+  const [inventarioError, setInventarioError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);      // solo carga inicial
   const [refreshing, setRefreshing] = useState(false); // refresh silencioso
   const [isExporting, setIsExporting] = useState(false); // estado exportación Excel
@@ -34,7 +39,8 @@ export default function Salas() {
   // ─── Roles ─────────────────────────────────────────────────────────────────
   const user = salasUser;
   const isSuperAdmin = canManageSalas(user);
-  const isCoordinador = !!user && !isSuperAdmin;
+  const isSecurity = user?.rol === 'SEGURIDAD';
+  const isCoordinador = !!user && !isSuperAdmin && !isSecurity;
   const [activeView, setActiveView] = useState<SalasActiveView>('general');
   const [timelinePreset, setTimelinePreset] = useState<TimelineRequestPreset | null>(null);
 
@@ -54,12 +60,18 @@ export default function Salas() {
       if (silent) setRefreshing(true);
       else setLoading(true);
       setError(null);
-      const [cat, asig] = await Promise.all([
+      const [cat, asig, nov, inv] = await Promise.all([
         fetchSalasCatalogo(),
         fetchSalasAsignaciones(),
+        fetchNovedades().then(data => ({ data, error: null })).catch(err => ({ data: [], error: err instanceof Error ? err.message : 'Error de lectura' })),
+        fetchInventario().then(data => ({ data, error: null })).catch(err => ({ data: [], error: err instanceof Error ? err.message : 'Error de lectura' })),
       ]);
       setSalas(cat);
       setAsignaciones(asig);
+      setNovedades(nov.data);
+      setInventario(inv.data);
+      setNovedadesError(nov.error);
+      setInventarioError(inv.error);
     } catch (error) {
       setError(error instanceof Error ? error.message : 'No se pudieron cargar los datos de Salas desde Apps Script.');
     } finally {
@@ -137,7 +149,7 @@ export default function Salas() {
               </button>
             )}
 
-            {isSuperAdmin && (
+            {(isSuperAdmin || isSecurity) && (
               <button
                 onClick={handleExportExcel}
                 disabled={loading || refreshing || isExporting}
@@ -162,7 +174,7 @@ export default function Salas() {
         </div>
 
         {/* Elegant Underline Navigation Tabs */}
-        <div className="flex items-center gap-8 border-t border-white/10">
+        <div className="flex items-center gap-8 overflow-x-auto border-t border-white/10">
           <button
             type="button"
             onClick={() => setActiveView('general')}
@@ -188,6 +200,12 @@ export default function Salas() {
             <BarChart3 className={`w-4 h-4 ${activeView === 'usabilidad' ? 'text-[#F37021]' : 'text-slate-400'}`} />
             Usabilidad y Coordinadores
           </button>
+          {(['novedades', 'inventario'] as const).map(view => (
+            <button key={view} type="button" onClick={() => setActiveView(view)}
+              className={`shrink-0 py-3 text-sm font-bold border-b-2 transition cursor-pointer ${activeView === view ? 'border-[#F37021] text-white' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+              {view === 'novedades' ? 'Infraestructura' : 'Inventario'}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -222,6 +240,10 @@ export default function Salas() {
               <PublicView
                 salas={salas}
                 asignaciones={asignaciones}
+                novedades={novedades}
+                inventario={inventario}
+                novedadesError={novedadesError}
+                inventarioError={inventarioError}
                 canSolicitar={!!user && (isCoordinador || isSuperAdmin)}
                 canGestionar={!!user && isSuperAdmin}
                 onSolicitar={() => {
@@ -240,6 +262,11 @@ export default function Salas() {
                 salas={salas}
                 asignaciones={asignaciones}
               />
+            )}
+            {(activeView === 'novedades' || activeView === 'inventario') && (
+              <RegistrosSalasView key={activeView} mode={activeView} salas={salas} novedades={novedades}
+                inventario={inventario} canEdit={isSuperAdmin}
+                error={activeView === 'novedades' ? novedadesError : inventarioError} onRefresh={onRefresh} />
             )}
             {activeView === 'superadmin' && isSuperAdmin && (
               <SuperAdminView

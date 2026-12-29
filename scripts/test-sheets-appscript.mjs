@@ -27,6 +27,7 @@ sheets.set('ingresoAdmin', sheet([
   ['52829724', 'Diana', '', 'diana', 'pass-diana', ''],
   ['1018509964', 'Sebastian', '', 'sebastian', 'pass-sebastian', ''],
   ['1032430434', 'Alvaro', '', 'alvaro', 'pass-alvaro', ''],
+  ['SALAS', 'Seguridad Salas', 'Seguridad', 'seguridad', 'clave-prueba', ''],
 ]));
 sheets.set('Base_WT25', sheet([
   ['Fecha', 'Cantidad', 'Activo'],
@@ -88,6 +89,11 @@ assert.equal(diana.salasToken, null); // El servidor separado de Salas es opcion
 const token = diana.sessionToken;
 assert.equal(login('alvaro', 'pass-alvaro').authenticated, true);
 const coordinatorToken = login('alvaro', 'pass-alvaro').sessionToken;
+const securityToken = login('seguridad', 'clave-prueba').sessionToken;
+assert.ok(securityToken);
+for (const action of ['readSheet', 'getConfig', 'create', 'update', 'delete', 'saveConfig']) {
+  assert.equal(post({ action, sheet: 'Base_WT25', sessionToken: securityToken, data: {} }).result, 'error');
+}
 
 for (const name of context.TRAINING_READABLE_SHEETS) {
   const result = post({ action: 'readSheet', sheet: name, sessionToken: coordinatorToken });

@@ -1,9 +1,9 @@
-import type { SalaRecord, AsignacionRecord, SalasAdminRecord, TicketRecord } from './types';
+import type { SalaRecord, AsignacionRecord, SalasAdminRecord, TicketRecord, NovedadRecord, InventarioRecord } from './types';
 import { canManageSalas } from '@/lib/salasPermissions';
 import { fetchTrainingSheet, trainingRequest } from '@/lib/trainingApi';
 import type { TrainingSheetRow as GvizRow } from '@/lib/trainingApi';
 
-export const SALAS_API_URL = 'https://script.google.com/macros/s/AKfycbziKSz9mmHVRZBeU0RWrGeQnymOMpBz2zE4QniRsuvWNn7-qW5fAwudDptTON_IBFE/exec';
+export const SALAS_API_URL = 'https://script.google.com/macros/s/AKfycbyONPX6DEUp0ZlPOuuyQ-01B90K9WY7HqejVJnjoCSi7wyFvzfUHLdU2ICh_hEwAqQ/exec';
 function cell(row: GvizRow, i: number): string {
   return row.c[i]?.v != null ? String(row.c[i]!.v).trim() : '';
 }
@@ -158,6 +158,29 @@ export async function loginByCedula(cedula: string): Promise<SalasAdminRecord | 
 // ─── CRUD vía Apps Script ─────────────────────────────────────────────────────
 async function gasPost(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
   return trainingRequest(payload, true, SALAS_API_URL);
+}
+
+export async function fetchNovedades(): Promise<NovedadRecord[]> {
+  return (await fetchSheet('NOVEDADES')).filter(r => r.c.some(c => c?.v != null && c.v !== '')).map(r => ({
+    rowIndex: r.rowIndex, sala: cell(r, 0), sede: cell(r, 1), fecha: cell(r, 2), procedimiento: cell(r, 3),
+  }));
+}
+
+export async function fetchInventario(): Promise<InventarioRecord[]> {
+  return (await fetchSheet('INVENTARIO')).filter(r => r.c.some(c => c?.v != null && c.v !== '')).map(r => ({
+    rowIndex: r.rowIndex, sala: cell(r, 0), sede: cell(r, 1), equipo: cell(r, 2), cantidad: cell(r, 3),
+    seriales: cell(r, 4), novedad: cell(r, 5),
+  }));
+}
+
+export async function saveNovedad(data: Omit<NovedadRecord, 'rowIndex'>, original?: NovedadRecord): Promise<void> {
+  await gasPost({ action: original ? 'updateNovedad' : 'createNovedad', data, rowIndex: original?.rowIndex,
+    original: original && [original.sala, original.sede, original.fecha, original.procedimiento] });
+}
+
+export async function saveInventario(data: Omit<InventarioRecord, 'rowIndex'>, original?: InventarioRecord): Promise<void> {
+  await gasPost({ action: original ? 'updateInventario' : 'createInventario', data, rowIndex: original?.rowIndex,
+    original: original && [original.sala, original.sede, original.equipo, original.cantidad, original.seriales, original.novedad] });
 }
 
 // ─── Sala CRUD ────────────────────────────────────────────────────────────────

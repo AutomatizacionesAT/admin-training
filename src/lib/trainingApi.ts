@@ -1,4 +1,4 @@
-export const TRAINING_API_URL = 'https://script.google.com/macros/s/AKfycbwdFsr66DKvGBm9JiiBV0ieKhr-VVLj2jHcMyvHP-iaXnIR-o0MiTtJe9_uqFgpqPKQTg/exec';
+export const TRAINING_API_URL = 'https://script.google.com/macros/s/AKfycbyLDrviuqab1kgwZSjxC66sDyRrDbUROLFw8upfKRj9DyWzR_m4LQ31_9A4WzdtUpGaRg/exec';
 
 let sessionToken: string | null = null;
 const pendingReads = new Map<string, Promise<TrainingSheet>>();

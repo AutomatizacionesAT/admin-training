@@ -1,6 +1,8 @@
 // ─── SALAS — Google Apps Script ──────────────────────────────────────────────
 // Pega este código en el Apps Script del spreadsheet "Salas 2026"
-// Hojas requeridas: SALAS_CATALOGO, SALAS_ASIGNACIONES, SALAS_ADMINS, ASIGNACION_TICKET
+// Hojas requeridas: SALAS_CATALOGO, SALAS_ASIGNACIONES, SALAS_ADMINS, ASIGNACION_TICKET,
+// NOVEDADES (SALA, SEDE, FECHA, PROCEDIMIENTO),
+// INVENTARIO (SALA, SEDE, EQUIPO, CANTIDAD, SERIALES, NOVEDAD).
 // Publicar como Web App: ejecutar como tu cuenta, acceso "Cualquier usuario".
 // En Propiedades de script: TRAINING_SESSION_SECRET debe tener el MISMO valor
 // del proyecto de login. No generar otra clave ni incluirla en el frontend.
@@ -16,6 +18,7 @@
 // Tras publicar, falta adaptar el frontend a POST autenticado y a la nueva URL.
 
 var SALAS_MANAGER_DOCUMENTO = '52829724';
+var SALAS_SECURITY_DOCUMENTO = 'SALAS';
 
 function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : '';
@@ -55,23 +58,34 @@ function doPost(e) {
     var actions = [
       'readSheet', 'getSalasAdmins', 'createSala', 'updateSala', 'deleteSala',
       'createAsignacion', 'updateAsignacion', 'deleteAsignacion', 'updateEstadoAsignacion',
-      'createTicket', 'updateTicket', 'respondTicket', 'closeTicket'
+      'createTicket', 'updateTicket', 'respondTicket', 'closeTicket',
+      'createNovedad', 'updateNovedad', 'createInventario', 'updateInventario'
     ];
     if (actions.indexOf(action) === -1) return createErrorResponse('Acción no reconocida.');
     var session = requireSalasSession(payload.sessionToken);
     var isManager = session.documento === SALAS_MANAGER_DOCUMENTO;
     var doc = SpreadsheetApp.getActiveSpreadsheet();
-    if (action === 'readSheet') return handleReadSalasSheet(doc, payload.sheet, isManager);
+    if (action === 'readSheet') {
+      if (session.documento === SALAS_SECURITY_DOCUMENTO &&
+          ['SALAS_CATALOGO', 'SALAS_ASIGNACIONES', 'NOVEDADES', 'INVENTARIO'].indexOf(payload.sheet) === -1) {
+        return createErrorResponse('El usuario de Seguridad solo puede consultar Salas.');
+      }
+      return handleReadSalasSheet(doc, payload.sheet, isManager);
+    }
     if (action === 'getSalasAdmins') {
       if (!isManager) return createErrorResponse('Solo Diana puede consultar el directorio de administradores.');
       return handleGetSalasAdmins(doc);
+    }
+    if (session.documento === SALAS_SECURITY_DOCUMENTO) {
+      return createErrorResponse('El usuario de Seguridad solo puede consultar Salas.');
     }
 
     // Nunca confiar en el rol o documento enviados por el navegador.
     var managerActions = [
       'createSala', 'updateSala', 'deleteSala',
       'updateAsignacion', 'deleteAsignacion', 'updateEstadoAsignacion',
-      'updateTicket', 'respondTicket'
+      'updateTicket', 'respondTicket', 'createNovedad', 'updateNovedad',
+      'createInventario', 'updateInventario'
     ];
     var isRequest = action === 'createAsignacion' &&
       payload.data && payload.data.estadoAsignacion === 'PENDIENTE';
@@ -81,10 +95,15 @@ function doPost(e) {
         return createErrorResponse('Solo Diana Maritza Pedreros Cuervo puede gestionar Salas. Inicia sesión nuevamente.');
       }
     }
-    var dataActions = ['createSala', 'updateSala', 'createAsignacion', 'updateAsignacion', 'createTicket', 'updateTicket'];
+    var dataActions = ['createSala', 'updateSala', 'createAsignacion', 'updateAsignacion', 'createTicket', 'updateTicket',
+      'createNovedad', 'updateNovedad', 'createInventario', 'updateInventario'];
     if (dataActions.indexOf(action) !== -1 &&
         (!payload.data || typeof payload.data !== 'object' || Array.isArray(payload.data))) {
       return createErrorResponse('Datos inválidos.');
+    }
+    if (!isManager && action === 'createAsignacion' &&
+        /^EXTRAORDINARIO\b/i.test(String(payload.data.horario || '').trim())) {
+      return createErrorResponse('Solo la administradora puede registrar horarios extraordinarios.');
     }
     locked = lock.tryLock(10000);
     if (!locked) return createErrorResponse('Servicio ocupado. Intenta nuevamente.');
@@ -121,7 +140,9 @@ function doPost(e) {
     logToDebug(debugSheet, 'Acción: ' + action + ' | Documento: ' + session.documento);
 
     // ── Salas ────────────────────────────────────────────────────────────────
-    if (action === 'createSala') {
+    if (['createNovedad', 'updateNovedad', 'createInventario', 'updateInventario'].indexOf(action) !== -1) {
+      return handleSalaRegistro(doc, action, payload);
+    } else if (action === 'createSala') {
       return handleCreateSala(doc, payload.data, debugSheet);
     } else if (action === 'updateSala') {
       return handleUpdateSala(doc, payload, debugSheet);
@@ -191,7 +212,7 @@ function requireSalasSession(token) {
 }
 
 function handleReadSalasSheet(doc, name, isManager) {
-  var widths = { SALAS_CATALOGO: 8, SALAS_ASIGNACIONES: 14, ASIGNACION_TICKET: 12, SALAS_ADMINS: 3 };
+  var widths = { SALAS_CATALOGO: 8, SALAS_ASIGNACIONES: 14, ASIGNACION_TICKET: 12, SALAS_ADMINS: 3, NOVEDADES: 4, INVENTARIO: 6 };
   if (!Object.prototype.hasOwnProperty.call(widths, name)) return createErrorResponse('Pestaña no permitida.');
   if (name === 'SALAS_ADMINS' && !isManager) return createErrorResponse('Solo Diana puede consultar el directorio de administradores.');
   var sheet = doc.getSheetByName(name);
@@ -212,6 +233,40 @@ function handleReadSalasSheet(doc, name, isManager) {
     sheet: name, headers: display[0], rows: rows, displayRows: display.slice(1),
     rowIndices: rows.map(function(row, index) { return index + 2; }), timezone: timezone
   });
+}
+
+// Las escrituras comparan la fila original para no sobrescribir otra fila si
+// alguien ordenó o editó la hoja después de cargarla.
+function handleSalaRegistro(doc, action, payload) {
+  var novedad = action.indexOf('Novedad') !== -1;
+  var sheet = doc.getSheetByName(novedad ? 'NOVEDADES' : 'INVENTARIO');
+  if (!sheet) throw new Error('No existe la hoja ' + (novedad ? 'NOVEDADES' : 'INVENTARIO') + '.');
+  var fields = novedad ? ['sala', 'sede', 'fecha', 'procedimiento'] :
+    ['sala', 'sede', 'equipo', 'cantidad', 'seriales', 'novedad'];
+  var data = payload.data;
+  var row = fields.map(function(field) {
+    var value = String(data[field] == null ? '' : data[field]).trim();
+    if (/^\s*[=+@]/.test(value)) throw new Error('Los campos no pueden contener fórmulas.');
+    return value;
+  });
+  if (!row[0] || !row[1] || !row[2] || (novedad && !row[3])) throw new Error('Completa los campos obligatorios.');
+  if (novedad && !/^\d{4}-\d{2}-\d{2}$/.test(row[2])) throw new Error('Fecha inválida.');
+  if (!novedad && (!/^\d+$/.test(row[3]) || !isFinite(Number(row[3])))) throw new Error('La cantidad debe ser un número entero no negativo.');
+  if (action.indexOf('update') === 0) {
+    var index = requireSalasDataRow(sheet, payload.rowIndex);
+    if (!Array.isArray(payload.original) || payload.original.length !== fields.length) throw new Error('Vuelve a cargar el registro antes de modificarlo.');
+    var existing = sheet.getRange(index, 1, 1, fields.length).getValues()[0];
+    var timezone = doc.getSpreadsheetTimeZone();
+    var changed = existing.some(function(value, i) {
+      var current = value instanceof Date ? Utilities.formatDate(value, timezone, 'yyyy-MM-dd') : String(value == null ? '' : value).trim();
+      return String(current) !== String(payload.original[i] == null ? '' : payload.original[i]).trim();
+    });
+    if (changed) throw new Error('El registro cambió en Google Sheets. Actualiza los datos e inténtalo de nuevo.');
+    sheet.getRange(index, 1, 1, row.length).setValues([row]);
+  } else {
+    sheet.getRange(sheet.getLastRow() + 1, 1, 1, row.length).setValues([row]);
+  }
+  return createSuccessResponse({ action: action });
 }
 
 function requireSalasDataRow(sheet, value) {
@@ -393,6 +448,24 @@ function datesOverlap(s1, e1, s2, e2) {
   return s1 <= e2 && s2 <= e1;
 }
 
+function parseHorarioExtraordinario(value) {
+  var m = String(value || '').trim().match(/^EXTRAORDINARIO\s+([01]\d|2[0-3]):([0-5]\d)\s+A\s+([01]\d|2[0-3]):([0-5]\d)$/i);
+  if (!m) return null;
+  var inicio = Number(m[1]) * 60 + Number(m[2]);
+  var fin = Number(m[3]) * 60 + Number(m[4]);
+  return inicio < fin ? { inicio: inicio, fin: fin } : null;
+}
+
+function horariosSalasEnConflicto(a, b) {
+  var extraA = /^EXTRAORDINARIO\b/i.test(String(a || '').trim());
+  var extraB = /^EXTRAORDINARIO\b/i.test(String(b || '').trim());
+  if (extraA !== extraB) return false;
+  if (!extraA) return normalizeText(a) === normalizeText(b);
+  var primero = parseHorarioExtraordinario(a);
+  var segundo = parseHorarioExtraordinario(b);
+  return !!primero && !!segundo && primero.inicio < segundo.fin && segundo.inicio < primero.fin;
+}
+
 function validateAsignacion(data) {
   var start = parseAsignacionDate(data.fechaInicial);
   var end = parseAsignacionDate(data.fechaFin);
@@ -402,6 +475,10 @@ function validateAsignacion(data) {
   }
   if (['PENDIENTE', 'APROBADO', 'RECHAZADO'].indexOf(data.estadoAsignacion || 'PENDIENTE') === -1) {
     throw new Error('Estado de asignación inválido.');
+  }
+  if (/^EXTRAORDINARIO\b/i.test(String(data.horario || '').trim()) &&
+      (!normalizeText(data.sede) || !parseHorarioExtraordinario(data.horario))) {
+    throw new Error('El horario extraordinario requiere sede y horas válidas dentro del mismo día, con fin posterior al inicio.');
   }
 }
 
@@ -424,7 +501,8 @@ function findAsignacionConflict(doc, data, excludeRowIndex) {
     if (estado === 'RECHAZADO') continue;
 
     if (normalizeText(rows[i][2]) !== sala) continue;
-    if (normalizeText(rows[i][7]) !== horario) continue;
+    if (normalizeText(rows[i][3]) && normalizeText(data.sede) && normalizeText(rows[i][3]) !== normalizeText(data.sede)) continue;
+    if (!horariosSalasEnConflicto(rows[i][7], horario)) continue;
 
     var existStart = parseAsignacionDate(rows[i][5]);
     var existEnd = parseAsignacionDate(rows[i][6]);
@@ -498,7 +576,7 @@ function handleUpdateEstadoAsignacion(doc, payload, debugSheet) {
   if (estado === 'APROBADO') {
     var existing = sheet.getRange(rowIndex, 1, 1, 14).getValues()[0];
     var data = {
-      sala: existing[2], horario: existing[7],
+      sala: existing[2], sede: existing[3], horario: existing[7],
       fechaInicial: existing[5], fechaFin: existing[6], estadoAsignacion: estado
     };
     validateAsignacion(data);

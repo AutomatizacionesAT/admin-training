@@ -5,6 +5,9 @@ import {
   parseAsignacionDate,
   toInputDateValue,
   formatAsignacionRango,
+  esExtraordinario,
+  parseHorarioExtraordinario,
+  horariosEnConflicto,
 } from '../utils/asignacionUtils';
 import { SALAS_USERS } from '../../../../context/AuthContext';
 
@@ -64,7 +67,8 @@ function detectarConflictos(
     if (a.estadoAsignacion === 'RECHAZADO') return false;
     // Misma sala + mismo horario
     if (a.sala !== form.sala) return false;
-    if (a.horario !== form.horario) return false;
+    if (a.sede !== form.sede) return false;
+    if (!horariosEnConflicto(a.horario, form.horario)) return false;
     // Rango solapado
     const existStart = parseAsignacionDate(a.fechaInicial);
     const existEnd = parseAsignacionDate(a.fechaFin);
@@ -132,6 +136,9 @@ function getSelectionHint(start: Date | null, end: Date | null): string {
 
 export default function AsignacionFormModal({ initial, salas = [], asignaciones = [], onSave, onClose, modoSolicitud, useAvailabilityCalendar, coordinadorDefault, saving: savingExternal, preset }: Props) {
   const [form, setForm] = useState<Omit<AsignacionRecord, 'rowIndex'>>(EMPTY);
+  const [extraordinario, setExtraordinario] = useState(false);
+  const [horaInicio, setHoraInicio] = useState('');
+  const [horaFin, setHoraFin] = useState('');
   const [savingInternal, setSavingInternal] = useState(false);
   const [dateError, setDateError] = useState('');
   const [submitError, setSubmitError] = useState('');
@@ -149,7 +156,7 @@ export default function AsignacionFormModal({ initial, salas = [], asignaciones 
   );
   const hayConflicto = conflictos.length > 0;
   const shouldUseAvailabilityCalendar = Boolean(modoSolicitud || useAvailabilityCalendar);
-  const canUseAvailabilityCalendar = Boolean((modoSolicitud || useAvailabilityCalendar) && form.tipoDeUso && form.sede && form.sala && form.horario && form.coordinador);
+  const canUseAvailabilityCalendar = Boolean((modoSolicitud || useAvailabilityCalendar) && form.tipoDeUso && form.sede && form.sala && form.horario && (!extraordinario || parseHorarioExtraordinario(form.horario)) && form.coordinador);
 
   const occupiedDays = useMemo(() => {
     const set = new Set<string>();
@@ -159,7 +166,8 @@ export default function AsignacionFormModal({ initial, salas = [], asignaciones 
       if (initial?.rowIndex && a.rowIndex === initial.rowIndex) return;
       if ((a.estadoAsignacion || 'APROBADO') === 'RECHAZADO') return;
       if (a.sala !== form.sala) return;
-      if (a.horario !== form.horario) return;
+      if (a.sede !== form.sede) return;
+      if (!horariosEnConflicto(a.horario, form.horario)) return;
 
       const start = parseAsignacionDate(a.fechaInicial);
       const end = parseAsignacionDate(a.fechaFin);
@@ -182,6 +190,10 @@ export default function AsignacionFormModal({ initial, salas = [], asignaciones 
   useEffect(() => {
     setDateError('');
     setSubmitError('');
+    const initialExtra = initial ? parseHorarioExtraordinario(initial.horario) : null;
+    setExtraordinario(initial ? esExtraordinario(initial.horario) : !!preset && esExtraordinario(preset.horario));
+    setHoraInicio(initialExtra?.inicio || '');
+    setHoraFin(initialExtra?.fin || '');
     if (initial) {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const { rowIndex: _r, ...rest } = initial;
@@ -212,7 +224,7 @@ export default function AsignacionFormModal({ initial, salas = [], asignaciones 
 
   useEffect(() => {
     if (!canUseAvailabilityCalendar) return;
-    const seed = parseAsignacionDate(form.fechaInicial) || today;
+    const seed = parseAsignacionDate(form.fechaInicial) || new Date();
     setCalendarMonth(seed.getMonth());
     setCalendarYear(seed.getFullYear());
     setSelectedStart(parseAsignacionDate(form.fechaInicial));
@@ -245,12 +257,13 @@ export default function AsignacionFormModal({ initial, salas = [], asignaciones 
   const horariosDisponibles = useMemo(() => {
     if (!form.sala) return ['06:00 A 14:00', '14:00 A 22:00'];
     return salas
-      .filter(s => s.sala === form.sala && s.horario)
+      .filter(s => s.sede === form.sede && s.sala === form.sala && s.horario)
       .map(s => s.horario);
-  }, [salas, form.sala]);
+  }, [salas, form.sala, form.sede]);
 
   // ── Handlers ───────────────────────────────────────────────────────────────
   const handleSedeChange = (sede: string) => {
+    setExtraordinario(false);
     setSelectedStart(null);
     setSelectedEnd(null);
     setDateError('');
@@ -258,6 +271,7 @@ export default function AsignacionFormModal({ initial, salas = [], asignaciones 
   };
 
   const handleSalaChange = (salaName: string) => {
+    setExtraordinario(false);
     const found = salas.find(s => s.sala === salaName && s.sede === form.sede);
     setSelectedStart(null);
     setSelectedEnd(null);
@@ -328,6 +342,10 @@ export default function AsignacionFormModal({ initial, salas = [], asignaciones 
     e.preventDefault();
     if (!form.campana || !form.sede || !form.sala) return;
     setSubmitError('');
+    if (!form.horario || (extraordinario && !parseHorarioExtraordinario(form.horario))) {
+      setSubmitError('Selecciona un horario válido. El extraordinario debe terminar después de iniciar, dentro del mismo día.');
+      return;
+    }
 
     const fechaInicial = toInputDateValue(form.fechaInicial) || form.fechaInicial;
     const fechaFin = toInputDateValue(form.fechaFin) || form.fechaFin;
@@ -443,16 +461,26 @@ export default function AsignacionFormModal({ initial, salas = [], asignaciones 
 
           {/* 3. Horario (auto-poblado, pero editable) */}
           <Field label="Horario">
-            <select value={form.horario} onChange={e => {
+            <select value={extraordinario ? 'EXTRAORDINARIO' : form.horario} onChange={e => {
               setSelectedStart(null);
               setSelectedEnd(null);
               setDateError('');
-              setForm(prev => ({ ...prev, horario: e.target.value, fechaInicial: '', fechaFin: '' }));
+              const extra = e.target.value === 'EXTRAORDINARIO';
+              setExtraordinario(extra);
+              setHoraInicio('');
+              setHoraFin('');
+              setForm(prev => ({ ...prev, horario: extra ? 'EXTRAORDINARIO' : e.target.value, fechaInicial: '', fechaFin: '' }));
             }} className={inputCls}>
               <option value="">Selecciona horario...</option>
-              {horariosDisponibles.map(h => <option key={h} value={h}>{h}</option>)}
+              {[...new Set(horariosDisponibles)].map(h => <option key={h} value={h}>{h}</option>)}
+              {!modoSolicitud && <option value="EXTRAORDINARIO">Extraordinario — horario manual</option>}
             </select>
           </Field>
+          {extraordinario && <div className="grid grid-cols-2 gap-4">
+            <Field label="Hora de inicio"><input aria-label="Hora de inicio extraordinaria" type="time" required value={horaInicio} className={inputCls} onChange={e => { const inicio = e.target.value; setHoraInicio(inicio); setForm(prev => ({ ...prev, horario: `EXTRAORDINARIO ${inicio} A ${horaFin}` })); }} /></Field>
+            <Field label="Hora de fin"><input aria-label="Hora de fin extraordinaria" type="time" required value={horaFin} className={inputCls} onChange={e => { const fin = e.target.value; setHoraFin(fin); setForm(prev => ({ ...prev, horario: `EXTRAORDINARIO ${horaInicio} A ${fin}` })); }} /></Field>
+            <p className="col-span-2 text-xs text-slate-500">El horario debe iniciar y terminar el mismo día.</p>
+          </div>}
 
           {/* 4. Personas responsables */}
           <div className="grid grid-cols-2 gap-4">

@@ -1,15 +1,19 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Building2, Users, Monitor, Tv2, MapPin, ClipboardList, Lock, RotateCcw, UserCheck, Sun, Moon, Eye, Search, X, Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
-import type { SalaRecord, AsignacionRecord } from '../utils/types';
+import type { SalaRecord, AsignacionRecord, NovedadRecord, InventarioRecord } from '../utils/types';
 import { getSalaPhotos } from '../utils/salaMedia';
 import { getSalaTurnos } from '../utils/salaUtils';
 import SalaDetailModal from './SalaDetailModal';
 import TimelineAssignmentModal from './TimelineAssignmentModal';
-import { parseAsignacionDate, formatAsignacionRango } from '../utils/asignacionUtils';
+import { parseAsignacionDate, formatAsignacionRango, esExtraordinario } from '../utils/asignacionUtils';
 
 interface Props {
   salas: SalaRecord[];
   asignaciones: AsignacionRecord[];
+  novedades: NovedadRecord[];
+  inventario: InventarioRecord[];
+  novedadesError: string | null;
+  inventarioError: string | null;
   canSolicitar?: boolean;
   canGestionar?: boolean;
   onSolicitar?: () => void;
@@ -63,14 +67,15 @@ function filtroBadgeInactive(isNight: boolean) {
 
 const FILTRO_BADGE_ACTIVE = 'bg-white/25 text-white';
 
-type Turno = 'AM' | 'PM' | 'ALL';
+type Turno = 'AM' | 'PM' | 'EXTRA' | 'ALL';
 type TipoFilter = 'ALL' | 'EXCLUSIVA' | 'ROTATIVA';
-type TimelineHorario = 'AM' | 'PM' | '';
+type TimelineHorario = 'AM' | 'PM' | 'EXTRA' | '';
 
 const HORARIO_BY_TURNO: Record<'AM' | 'PM', string> = {
   AM: '06:00 A 14:00',
   PM: '14:00 A 22:00',
 };
+const roomKey = (sede: string, sala: string) => JSON.stringify([sede.trim().toUpperCase(), sala.trim().toUpperCase()]);
 
 function getSedeColor(sede: string, night = false) {
   const upper = sede.toUpperCase();
@@ -91,7 +96,7 @@ function groupBySede(salas: SalaRecord[]): Record<string, SalaRecord[]> {
 }
 
 function filterByTurno(salas: SalaRecord[], turno: Turno): SalaRecord[] {
-  if (turno === 'ALL') return salas;
+  if (turno === 'ALL' || turno === 'EXTRA') return salas;
   return salas.filter(s => {
     const h = (s.horario || '').toUpperCase();
     if (turno === 'AM') return !h.startsWith('14') && !h.startsWith('15');
@@ -122,7 +127,8 @@ function filterBySearch(salas: SalaRecord[], query: string): SalaRecord[] {
   });
 }
 
-function getTurnoFromHorario(horario: string): 'AM' | 'PM' {
+function getTurnoFromHorario(horario: string): 'AM' | 'PM' | 'EXTRA' {
+  if (esExtraordinario(horario)) return 'EXTRA';
   const h = (horario || '').toUpperCase();
   return h.startsWith('14') || h.startsWith('15') || h.startsWith('16') ? 'PM' : 'AM';
 }
@@ -309,6 +315,7 @@ function SalaCard({ sala, sede, isNight, allSalas, onSelect }: SalaCardProps) {
                 </div>
               );
             })}
+            <div className="text-[11px] font-medium text-fuchsia-700"><span className="font-bold">Extraordinario:</span> horario manual</div>
           </div>
           <div className="flex items-center gap-2">
             <MapPin className="w-3.5 h-3.5 shrink-0 text-slate-400" />
@@ -323,7 +330,7 @@ function SalaCard({ sala, sede, isNight, allSalas, onSelect }: SalaCardProps) {
   );
 }
 
-export default function PublicView({ salas, asignaciones, canSolicitar = false, canGestionar = false, onSolicitar, onGestionar, onTimelineRequest }: Props) {
+export default function PublicView({ salas, asignaciones, novedades, inventario, novedadesError, inventarioError, canSolicitar = false, canGestionar = false, onSolicitar, onGestionar, onTimelineRequest }: Props) {
   const [turno, setTurno] = useState<Turno>('ALL');
   const [sedeFilter, setSedeFilter] = useState<string>('ALL');
   const [tipoFilter, setTipoFilter] = useState<TipoFilter>('ALL');
@@ -375,12 +382,14 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
   const conTablero = salasUnicas.filter(s => s.tablero === 'SI').length;
   const conTv = salasUnicas.filter(s => s.tv === 'SI').length;
   const asigFiltradas = turno === 'ALL' ? asignaciones : asignaciones.filter(a => {
+    if (turno === 'EXTRA') return esExtraordinario(a.horario);
+    if (esExtraordinario(a.horario)) return false;
     const h = (a.horario || '').toUpperCase();
     if (turno === 'AM') return !h.startsWith('14') && !h.startsWith('15');
     return h.startsWith('14') || h.startsWith('15');
   });
   const timelineRooms = useMemo(() => {
-    const unique = salasFiltradas.filter((s, idx, arr) => arr.findIndex(x => x.sala === s.sala) === idx);
+    const unique = salasFiltradas.filter((s, idx, arr) => arr.findIndex(x => roomKey(x.sede, x.sala) === roomKey(s.sede, s.sala)) === idx);
     // Preservar el orden del catálogo (orden del sheet), solo filtrar por búsqueda
     return filterBySearch(unique, timelineSearch);
   }, [salasFiltradas, timelineSearch]);
@@ -419,7 +428,7 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
     }
     return days;
   }, [monthStart, monthEnd]);
-  const timelineRoomSet = useMemo(() => new Set(timelineRooms.map(r => r.sala)), [timelineRooms]);
+  const timelineRoomSet = useMemo(() => new Set(timelineRooms.map(r => roomKey(r.sede, r.sala))), [timelineRooms]);
   const roomTimelineBars = useMemo(() => {
     type Bar = {
       lane: number;
@@ -432,7 +441,8 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
     const dayMs = 24 * 60 * 60 * 1000;
 
     approvedAsigs.forEach((a) => {
-      if (!timelineRoomSet.has(a.sala)) return;
+      const key = roomKey(a.sede, a.sala);
+      if (!timelineRoomSet.has(key)) return;
       const start = parseAsignacionDate(a.fechaInicial);
       const end = parseAsignacionDate(a.fechaFin);
       if (!start || !end) return;
@@ -445,7 +455,7 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
 
       const startIndex = Math.floor((clippedStart.getTime() - monthStart.getTime()) / dayMs);
       const endIndex = Math.floor((clippedEnd.getTime() - monthStart.getTime()) / dayMs);
-      const bars = map.get(a.sala) ?? [];
+      const bars = map.get(key) ?? [];
 
       let lane = 0;
       while (bars.some(b => b.lane === lane && !(endIndex < b.startIndex || startIndex > b.endIndex))) {
@@ -453,7 +463,7 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
       }
 
       bars.push({ lane, startIndex, endIndex, asignacion: a });
-      map.set(a.sala, bars);
+      map.set(key, bars);
     });
 
     return map;
@@ -517,7 +527,7 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
     onTimelineRequest({
       sala: normalizedTimelineSelection.room,
       sede: normalizedTimelineSelection.room.sede,
-      horario: HORARIO_BY_TURNO[timelineHorario],
+      horario: timelineHorario === 'EXTRA' ? 'EXTRAORDINARIO' : HORARIO_BY_TURNO[timelineHorario],
       fechaInicial: toDayKey(normalizedTimelineSelection.start),
       fechaFin: toDayKey(normalizedTimelineSelection.end),
     });
@@ -549,20 +559,19 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
       return { AM: false, PM: false };
     }
 
-    const roomBars = roomTimelineBars.get(normalizedTimelineSelection.room.sala) ?? [];
-    const startIndex = normalizedTimelineSelection.startIndex;
-    const endIndex = normalizedTimelineSelection.endIndex;
-
-    const hasConflict = (turno: 'AM' | 'PM') => roomBars.some((bar) => {
-      if (getTurnoFromHorario(bar.asignacion.horario) !== turno) return false;
-      return !(endIndex < bar.startIndex || startIndex > bar.endIndex);
+    const hasConflict = (turno: 'AM' | 'PM') => asignaciones.some((a) => {
+      if (a.sala !== normalizedTimelineSelection.room.sala || a.sede !== normalizedTimelineSelection.room.sede ||
+          (a.estadoAsignacion || 'APROBADO') === 'RECHAZADO' || getTurnoFromHorario(a.horario) !== turno) return false;
+      const start = parseAsignacionDate(a.fechaInicial);
+      const end = parseAsignacionDate(a.fechaFin);
+      return !!start && !!end && start <= normalizedTimelineSelection.end && end >= normalizedTimelineSelection.start;
     });
 
     return {
       AM: !hasConflict('AM'),
       PM: !hasConflict('PM'),
     };
-  }, [normalizedTimelineSelection, roomTimelineBars]);
+  }, [normalizedTimelineSelection, asignaciones]);
 
   useEffect(() => {
     if (!timelineHorario) return;
@@ -651,7 +660,7 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
 
       {/* ── TOGGLE TURNO ──────────────────────────────────────────────────── */}
       <div className="flex justify-center">
-        <div className={`flex items-center gap-1 p-1 rounded-2xl shadow-inner ${isNight ? 'bg-slate-800' : 'bg-slate-100'}`}>
+        <div className={`flex flex-wrap justify-center items-center gap-1 p-1 rounded-2xl shadow-inner ${isNight ? 'bg-slate-800' : 'bg-slate-100'}`}>
 
           {/* General */}
           <button
@@ -697,6 +706,9 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
               14:00 – 22:00
             </span>
           </button>
+          <button type="button" onClick={() => setTurno('EXTRA')} className={`flex items-center gap-2 px-5 py-3 rounded-xl text-sm font-bold transition ${turno === 'EXTRA' ? 'bg-fuchsia-700 text-white' : 'text-slate-500 hover:text-fuchsia-700'}`}>
+            Extraordinario <span className="text-xs font-semibold">Horario manual</span>
+          </button>
 
         </div>
       </div>
@@ -716,6 +728,12 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
             <p className="text-4xl font-black text-white">{capacidadTotal}</p>
             <p className="text-xs text-slate-300 font-semibold">puestos (AM + PM)</p>
           </div>
+        </div>
+      ) : turno === 'EXTRA' ? (
+        <div className="rounded-2xl bg-fuchsia-800 px-8 py-5 text-white">
+          <p className="text-xs font-bold uppercase tracking-widest text-fuchsia-200">Turno extraordinario</p>
+          <p className="text-xl font-extrabold">Horario definido en cada asignación</p>
+          <p className="mt-1 text-xs text-fuchsia-100">{salasEnTurno} salas disponibles para consulta</p>
         </div>
       ) : isNight ? (
         <div className="relative overflow-hidden rounded-2xl bg-linear-to-r from-slate-900 via-indigo-950 to-slate-900 border border-indigo-800/50 px-8 py-5 flex items-center gap-5 shadow-lg">
@@ -856,7 +874,7 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
               <button
                 type="button"
                 onClick={handleFillTimelineRequest}
-                disabled={!normalizedTimelineSelection || !onTimelineRequest || !timelineHorario || (timelineHorario === 'AM' ? !timelineAvailability.AM : !timelineAvailability.PM)}
+                disabled={!normalizedTimelineSelection || !onTimelineRequest || !timelineHorario || (timelineHorario === 'AM' && !timelineAvailability.AM) || (timelineHorario === 'PM' && !timelineAvailability.PM)}
                 className="inline-flex items-center gap-2 rounded-xl bg-[#F7941D] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-[#df850f] disabled:opacity-50 hover:cursor-pointer"
               >
                 Completar solicitud
@@ -892,6 +910,12 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
                       </button>
                     );
                   })}
+                  {canGestionar && (
+                    <button type="button" onClick={() => setTimelineHorario('EXTRA')}
+                      className={`inline-flex min-w-28 items-center justify-center rounded-full border px-3 py-1.5 text-[11px] font-black uppercase tracking-widest transition ${timelineHorario === 'EXTRA' ? 'border-fuchsia-700 bg-fuchsia-700 text-white' : 'border-fuchsia-200 bg-white text-fuchsia-800 hover:bg-fuchsia-50'}`}>
+                      Extraordinario
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -953,7 +977,7 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
                     </div>
 
                     {rooms.map((room) => {
-                      const bars = roomTimelineBars.get(room.sala) ?? [];
+                      const bars = roomTimelineBars.get(roomKey(room.sede, room.sala)) ?? [];
                       const laneCount = Math.max(...bars.map(bar => bar.lane), -1) + 1;
                       const rowHeight = Math.max(laneCount * timelineLaneHeight + 8, timelineLaneHeight + 14);
                       return (
@@ -1012,7 +1036,7 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
                               const left = (bar.startIndex / totalDays) * 100;
                               const width = (((bar.endIndex - bar.startIndex + 1) / totalDays) * 100) - 0.5;
                               const top = bar.lane * timelineLaneHeight + timelineBarInset;
-                              const colorClass = getTurnoFromHorario(bar.asignacion.horario) === 'AM'
+                              const colorClass = esExtraordinario(bar.asignacion.horario) ? 'bg-fuchsia-700 hover:bg-fuchsia-800' : getTurnoFromHorario(bar.asignacion.horario) === 'AM'
                                 ? 'bg-orange-400 hover:bg-orange-500'
                                 : 'bg-[#005082] hover:bg-[#003b5f]';
                               return (
@@ -1076,7 +1100,7 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
         <KpiCard night={isNight} label="Total Salas" value={totalSalas} color={isNight ? 'text-indigo-400' : 'text-indigo-600'} icon={<Building2 className={`w-5 h-5 ${isNight ? 'text-indigo-400' : 'text-indigo-500'}`} />} sub={`${sedesActivas} sede${sedesActivas !== 1 ? 's' : ''}`} />
         <KpiCard night={isNight} label="Exclusivas" value={exclusivas} color={isNight ? 'text-amber-400' : 'text-amber-600'} icon={<Lock className={`w-5 h-5 ${isNight ? 'text-amber-400' : 'text-amber-500'}`} />} sub={totalSalas > 0 ? `${Math.round(exclusivas / totalSalas * 100)}% del total` : '—'} />
         <KpiCard night={isNight} label="Rotativas" value={rotativas} color={isNight ? 'text-sky-400' : 'text-sky-600'} icon={<RotateCcw className={`w-5 h-5 ${isNight ? 'text-sky-400' : 'text-sky-500'}`} />} sub={totalSalas > 0 ? `${Math.round(rotativas / totalSalas * 100)}% del total` : '—'} />
-        <KpiCard night={isNight} label={isGlobal ? 'Capacidad Total' : 'Capacidad Turno'} value={capacidadTotal} color={isNight ? 'text-violet-400' : 'text-violet-600'} icon={<Users className={`w-5 h-5 ${isNight ? 'text-violet-400' : 'text-violet-500'}`} />} sub={isGlobal ? `${equiposTotal} equipos · AM + PM` : `${equiposTotal} equipos · ${turno === 'AM' ? 'mañana' : 'tarde'}`} />
+        <KpiCard night={isNight} label={isGlobal ? 'Capacidad Total' : 'Capacidad Turno'} value={capacidadTotal} color={isNight ? 'text-violet-400' : 'text-violet-600'} icon={<Users className={`w-5 h-5 ${isNight ? 'text-violet-400' : 'text-violet-500'}`} />} sub={isGlobal ? `${equiposTotal} equipos · AM + PM` : `${equiposTotal} equipos · ${turno === 'AM' ? 'mañana' : turno === 'PM' ? 'tarde' : 'extraordinario'}`} />
         <KpiCard night={isNight} label="Asignaciones" value={totalAsig} color={isNight ? 'text-emerald-400' : 'text-emerald-600'} icon={<ClipboardList className={`w-5 h-5 ${isNight ? 'text-emerald-400' : 'text-emerald-500'}`} />} sub="formaciones activas" />
         <KpiCard night={isNight} label="Coordinadores" value={coordinadores} color={isNight ? 'text-rose-400' : 'text-rose-600'} icon={<UserCheck className={`w-5 h-5 ${isNight ? 'text-rose-400' : 'text-rose-500'}`} />} sub="con sala asignada" />
       </div>
@@ -1319,6 +1343,10 @@ export default function PublicView({ salas, asignaciones, canSolicitar = false, 
           sede={selectedSala.sede}
           allSalas={salas}
           asignaciones={asignaciones}
+          novedades={novedades}
+          inventario={inventario}
+          novedadesError={novedadesError}
+          inventarioError={inventarioError}
           isNight={isNight}
           onClose={() => setSelectedSala(null)}
         />
